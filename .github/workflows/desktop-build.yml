@@ -78,7 +78,11 @@ jobs:
         shell: bash
         run: echo "WHATMCP_TEST_COLLECTOR=$GITHUB_WORKSPACE/desktop/src-tauri/resources/bin/macos-collector" >> "$GITHUB_ENV"
       - name: Backend and desktop fixture tests
-        run: npm test -- --test-concurrency=2
+        timeout-minutes: 5
+        run: npm test -- --test-concurrency=2 --test-timeout=120000
+      - name: Desktop startup and profile state tests
+        working-directory: desktop/src-tauri
+        run: cargo test --locked
       - name: Build installable application
         working-directory: desktop
         run: npm run tauri -- build --bundles ${{ matrix.bundles }}

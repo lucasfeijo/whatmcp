@@ -18,16 +18,27 @@ React + Tauri 2 app for macOS ARM64 and Windows x64. Portuguese consumer UI:
 
 ## Data and process boundaries
 
-Every launch starts in a persistent **synthetic demo**, under the app's data folder
-(`com.whatmcp.desktop/profiles/demo`, platform-specific Application Support/AppData).
-It does not discover or open `~/.whatmcp`. Settings can open the separate app-owned
-archive or an explicitly chosen existing profile containing config.json/archive.db.
+First launch offers **Configure my WhatsApp** or **Explore the demo**. The demo has
+an always-visible notice linking back to setup. The four-step wizard selects an
+app-owned or explicitly chosen existing profile, explains platform connection and
+permissions, saves optional search/transcription settings, and offers manual first
+sync. Text browsing needs no cloud key. Completed setup remembers the chosen profile;
+unfinished setup resumes from the last completed step. A missing/incompatible saved
+profile falls back to the demo with recovery instructions, without migrating data.
+
+App-owned profiles live under `com.whatmcp.desktop/profiles/demo` and `profiles/archive`
+in platform-specific Application Support/AppData. The app does not discover or open
+`~/.whatmcp` until explicitly selected. The selector accepts `~/` and clears stale
+warnings on success. Profile switches discard replies from the previous runtime.
+Startup preferences are atomically saved in the app-owned `desktop-state.json` and
+contain no API key. Settings can reopen the guided flow at any time.
 Existing profiles must have the current schema: selection does not migrate them.
 Reading works without a provider key; requested jobs/config edits write the selected
 profile. Updates preserve that directory outside the application bundle.
 
 Production communication is private inherited stdin/stdout: WebView → allowlisted
-Rust commands → bundled Node 22 backend. No HTTP/MCP listener is started. The
+Rust commands → bundled Node 22 backend. The macOS MCP bridge uses a private local
+socket. The desktop app does not start an HTTP server. The
 development localhost preview accepts only its own synthetic demo. There are no
 generic filesystem, shell, SQL or arbitrary executable commands exposed to UI.
 
@@ -69,7 +80,10 @@ permissions remain user actions. Real Apple/OpenAI transcription is not tested h
 End users do not need Node/Rust/Xcode. macOS 13+ supports archive browsing; Apple
 transcription requires 26+. Windows uses the existing external **WAren6** adapter;
 its configured installation and a supported local WhatsApp source are required for
-live sync. Audio conversion needs **FFmpeg/FFprobe** installed or absolute executable
+live sync. Local Whisper uses the backend's existing faster-whisper adapter: select an already
+installed Python environment and local CTranslate2 model in Settings. The wizard can explicitly download Apple speech assets. Other external tools
+(FFmpeg/FFprobe, local Whisper/Python/model, WAren6) still require an existing installation;
+they are checked or configured through the wizard and Settings, not installed globally. Audio conversion needs **FFmpeg/FFprobe** installed or absolute executable
 paths selected in Settings. These tools are not installed automatically or bundled
 by this PR. GPT transcription/real semantic search need an OpenAI key, may incur
 provider costs and transmit the corresponding audio/text. The local key is stored
@@ -82,6 +96,8 @@ npm ci
 npm ci --prefix desktop
 npm run prepare:runtime --prefix desktop
 npm test -- --test-concurrency=2
+# Startup/profile persistence and recovery:
+cargo test --manifest-path desktop/src-tauri/Cargo.toml --offline
 cd desktop
 npm run tauri -- build --bundles app,dmg  # macOS; nsis on Windows
 ```
@@ -125,12 +141,14 @@ Primary references: [Tauri updater](https://v2.tauri.app/plugin/updater/),
 ## MCP through the macOS app
 
 The app hosts a private same-user Unix socket in its Application Support directory
-(`mcp/stdio.sock`, socket0600, parent0700). Configure the MCP client to execute
+(`mcp/stdio.sock`, socket mode `0600`, directory mode `0700`). Configure the MCP client to execute
 `Contents/Resources/bin/node` with `Contents/Resources/runtime/scripts/desktop-mcp.mjs`
 from the installed WhatMCP.app. The relay starts the app using LaunchServices when
 needed; it never opens the protected WhatsApp source itself. Select the existing
-archive in the app before connecting. Changing profiles requires reconnecting MCP. On macOS the last explicitly selected
-archive is reopened on app restart, without starting collection.
+archive in the app before connecting. Changing profiles requires reconnecting MCP.
+The bridge uses the same profile as the setup wizard. Only when `desktop-state.json`
+is absent can a previous macOS selection in `mcp-profile.json` restore a valid
+archive. Restarting the app does not start collection.
 
 Read tools use an app-owned MCP worker. Incremental `sync_archive` is handled by
 the app's existing native collection job and then its embedding job. The five-minute
