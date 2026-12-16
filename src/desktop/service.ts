@@ -47,7 +47,7 @@ export class DesktopService {
           return {...summary,pendingSegments:missing,affectedMessages:affected,audioPending,audioAvailable,audioUnavailable:audioPending-audioAvailable,jobs:this.jobs,captureExpiresAt:this.leaseEnd,platform:process.platform,demo:this.demo,profile:DATA_DIR,keyConfigured:!!cfg.openaiKey,transcriptionModel:cfg.transcriptionModel??null};
         }finally{db.close();}
       }
-      case 'threads':return listThreads(this.ctx(),z.object({query:z.string().max(300).optional(),limit:z.number().int().min(1).max(500).default(300)}).parse(p));
+      case 'threads':return listThreads(this.ctx(),z.object({query:z.string().max(300).optional(),limit:z.number().int().min(1).max(500).default(300),preview:z.boolean().optional()}).parse(p));
       case 'people':return listPeople(this.ctx(),{limit:300});
       case 'search':{
         const q=query.parse(p),cfg=this.cfg();if(q.mode==='vector'&&!this.demo&&!cfg.openaiKey)throw new Error('Configure an OpenAI key in Settings to search by meaning.');
@@ -60,7 +60,14 @@ export class DesktopService {
         const data=z.object({thread_id:z.string().min(1).max(300),around_ts:z.number().optional(),limit:z.number().int().min(1).max(500).default(100)}).strict().parse(p);
         return getConversation(this.ctx(),data);
       }
-      case 'feed':return listMessageFeed(this.ctx(),z.object({thread_id:z.string().max(300).optional(),after:z.number().default(0),before:z.number().default(4102444800),limit:z.number().int().min(1).max(200).default(100),last:z.object({ts:z.number(),id:z.string()}).optional()}).strict().parse(p));
+      case 'feed':return listMessageFeed(this.ctx(),z.object({
+        thread_id:z.string().max(300).optional(),
+        after:z.number().default(0),before:z.number().default(4102444800),
+        limit:z.number().int().min(1).max(200).default(100),
+        last:z.object({ts:z.number(),id:z.string()}).optional(),
+        direction:z.enum(['newer','older']).default('newer'),
+        kind:z.enum(['all','audio','transcribed']).default('all'),
+      }).strict().parse(p));
       case 'audio':return this.audio();
       case 'pending-windows':{const cfg=this.cfg(),db=openStoreRO(cfg.store);try{return db.prepare(`SELECT w.id,w.thread_id,t.title,w.start_ts,w.text FROM windows w JOIN threads t ON t.id=w.thread_id LEFT JOIN window_vectors v ON v.content_hash=w.content_hash AND v.model=? WHERE v.content_hash IS NULL ORDER BY w.start_ts DESC LIMIT 200`).all(`openai/${cfg.openaiModel}@${cfg.openaiDims}`);}finally{db.close();}}
       case 'media':{

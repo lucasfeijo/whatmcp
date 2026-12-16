@@ -417,20 +417,27 @@ export interface Msg {
   index_pending?: boolean;
 }
 
-function withTranscripts<T extends Msg>(db: DB, rows: T[]): T[] {
-  const transcript = db.prepare(`
-    SELECT t.text, t.model, t.locale, t.status,
-      CASE WHEN media.sha256 IS NOT NULL AND media.sha256 <> t.audio_sha256 THEN 1 ELSE 0 END stale,
-      CASE WHEN active.message_id IS NOT NULL THEN 1 ELSE 0 END is_active
+// Filtering a page must use the same transcript that will be shown, including
+// a previously published version retained after the media changes.
+function preferredTranscriptSql(messageId: '?' | 'm.id') {
+  return `
     FROM audio_transcripts t
     LEFT JOIN audio_media media ON media.message_id = t.message_id
     LEFT JOIN active_transcripts active ON active.message_id = t.message_id
       AND active.audio_sha256 = t.audio_sha256 AND active.model = t.model
       AND active.model_revision = t.model_revision AND active.locale = t.locale
-    WHERE t.message_id = ? AND t.status IN ('done', 'no_speech')
+    WHERE t.message_id = ${messageId} AND t.status IN ('done', 'no_speech')
       AND (t.audio_sha256 = media.sha256 OR active.message_id IS NOT NULL)
     ORDER BY CASE WHEN active.message_id IS NOT NULL THEN 0 ELSE 1 END,
-      t.updated_at DESC, t.model, t.locale LIMIT 1
+      t.updated_at DESC, t.model, t.locale LIMIT 1`;
+}
+
+function withTranscripts<T extends Msg>(db: DB, rows: T[]): T[] {
+  const transcript = db.prepare(`
+    SELECT t.text, t.model, t.locale, t.status,
+      CASE WHEN media.sha256 IS NOT NULL AND media.sha256 <> t.audio_sha256 THEN 1 ELSE 0 END stale,
+      CASE WHEN active.message_id IS NOT NULL THEN 1 ELSE 0 END is_active
+    ${preferredTranscriptSql('?')}
   `);
   const state = db.prepare(`SELECT desired_generation, active_generation, pending_audio
     FROM thread_projection_state WHERE thread_id = ?`);
@@ -516,6 +523,8 @@ export interface MessageFeedParams {
   thread_id?: string;
   limit: number;
   last?: { ts: number; id: string };
+  direction?: 'newer' | 'older';
+  kind?: 'all' | 'audio' | 'transcribed';
 }
 
 export interface FeedMessage extends Msg {
@@ -527,6 +536,8 @@ export interface FeedMessage extends Msg {
 /**
  * Enumerate individual archived messages without retrieval ranking or embeddings.
  * The (ts, id) keyset includes every tied timestamp exactly once across pages.
+ * Pages are always chronological. Continue from the first message for older
+ * history, or the last message for newer history (the default).
  * Fetch one extra row so the caller can distinguish completion from a full page.
  */
 export function listMessageFeed(
@@ -534,6 +545,8 @@ export function listMessageFeed(
   p: MessageFeedParams,
 ): { messages: FeedMessage[]; hasMore: boolean } {
   const db = getStore(ctx.storePath, modelTag(ctx.embedCfg)).db;
+  const older = p.direction === 'older';
+  const order = older ? 'DESC' : 'ASC';
   const rows = db.prepare(`
     SELECT m.id, m.thread_id, t.title AS thread_title, t.kind AS thread_kind,
            m.ts, m.text, m.kind, m.is_from_me,
@@ -544,8 +557,10 @@ export function listMessageFeed(
     LEFT JOIN senders s ON s.id = m.sender_id
     WHERE m.ts >= ? AND m.ts <= ?
       ${p.thread_id ? 'AND m.thread_id = ?' : ''}
-      ${p.last ? 'AND (m.ts, m.id) > (?, ?)' : ''}
-    ORDER BY m.ts ASC, m.id ASC
+      ${p.last ? `AND (m.ts, m.id) ${older ? '<' : '>'} (?, ?)` : ''}
+      ${p.kind === 'audio' || p.kind === 'transcribed' ? "AND m.kind = 'audio'" : ''}
+      ${p.kind === 'transcribed' ? `AND (SELECT t.text ${preferredTranscriptSql('m.id')}) <> ''` : ''}
+    ORDER BY m.ts ${order}, m.id ${order}
     LIMIT ?
   `).all(
     p.after, p.before,
@@ -553,8 +568,9 @@ export function listMessageFeed(
     ...(p.last ? [p.last.ts, p.last.id] : []),
     p.limit + 1,
   ) as FeedMessage[];
-  return { messages: withTranscripts(db, rows.slice(0, p.limit)),
-    hasMore: rows.length > p.limit };
+  const page = rows.slice(0, p.limit);
+  if (older) page.reverse();
+  return { messages: withTranscripts(db, page), hasMore: rows.length > p.limit };
 }
 
 // --- chats, people, timeline -------------------------------------------------
@@ -570,7 +586,7 @@ export interface Thread {
 
 export function listThreads(
   ctx: SearchContext,
-  p: { query?: string; kind?: 'dm' | 'group'; limit?: number } = {},
+  p: { query?: string; kind?: 'dm' | 'group'; limit?: number; preview?: boolean } = {},
 ): Thread[] {
   const db = getStore(ctx.storePath, modelTag(ctx.embedCfg)).db;
   const where: string[] = ['msg_count > 0'];
@@ -586,6 +602,12 @@ export function listThreads(
   return db
     .prepare(`
       SELECT id, title, kind, msg_count, first_ts, last_ts
+        ${p.preview ? `, (SELECT CASE WHEN m.is_from_me THEN 'Você: ' ELSE '' END ||
+          COALESCE(NULLIF(substr(m.text, 1, 120), ''), CASE m.kind
+            WHEN 'audio' THEN 'Áudio' WHEN 'image' THEN 'Foto' WHEN 'video' THEN 'Vídeo'
+            WHEN 'sticker' THEN 'Figurinha' ELSE 'Mensagem' END)
+          FROM messages m WHERE m.thread_id = threads.id
+          ORDER BY m.ts DESC, m.id DESC LIMIT 1) AS preview` : ''}
       FROM threads WHERE ${where.join(' AND ')}
       ORDER BY last_ts DESC LIMIT ?
     `)

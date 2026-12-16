@@ -37,7 +37,8 @@ Reading works without a provider key; requested jobs/config edits write the sele
 profile. Updates preserve that directory outside the application bundle.
 
 Production communication is private inherited stdin/stdout: WebView → allowlisted
-Rust commands → bundled Node 22 backend. No HTTP/MCP listener is started. The
+Rust commands → bundled Node 22 backend. The macOS MCP bridge uses a private local
+socket. The desktop app does not start an HTTP server. The
 development localhost preview accepts only its own synthetic demo. There are no
 generic filesystem, shell, SQL or arbitrary executable commands exposed to UI.
 
@@ -136,3 +137,21 @@ Primary references: [Tauri updater](https://v2.tauri.app/plugin/updater/),
 [Apple file permissions and responsible code](https://developer.apple.com/forums/thread/678819),
 [Apple App Sandbox](https://developer.apple.com/documentation/security/app-sandbox),
 [Apple SpeechAnalyzer](https://developer.apple.com/documentation/speech/speechanalyzer).
+
+## MCP through the macOS app
+
+The app hosts a private same-user Unix socket in its Application Support directory
+(`mcp/stdio.sock`, socket mode `0600`, directory mode `0700`). Configure the MCP client to execute
+`Contents/Resources/bin/node` with `Contents/Resources/runtime/scripts/desktop-mcp.mjs`
+from the installed WhatMCP.app. The relay starts the app using LaunchServices when
+needed; it never opens the protected WhatsApp source itself. Select the existing
+archive in the app before connecting. Changing profiles requires reconnecting MCP.
+The bridge uses the same profile as the setup wizard. Only when `desktop-state.json`
+is absent can a previous macOS selection in `mcp-profile.json` restore a valid
+archive. Restarting the app does not start collection.
+
+Read tools use an app-owned MCP worker. Incremental `sync_archive` is handled by
+the app's existing native collection job and then its embedding job. The five-minute
+capture authorization in Dados e acesso still applies; the bridge never grants it.
+Full re-import is rejected explicitly. No TCP listener, bearer token or new background
+scheduler is installed. Closing the app stops the bridge and its MCP workers.

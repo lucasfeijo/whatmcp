@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod onboarding;
+#[cfg(target_os = "macos")]
+mod mcp_bridge;
 use onboarding::Onboarding;
 use serde_json::{json, Value};
 use std::{io::{BufRead, BufReader, Write}, path::{Path, PathBuf}, process::{Child, ChildStdin, ChildStdout, Command, Stdio}, sync::{Arc, Mutex}, time::Duration};
@@ -18,7 +20,10 @@ impl Backend {
     }
     fn stop(&mut self){let _=self.ask("shutdown",json!({}));let _=self.child.kill();let _=self.child.wait();}
 }
-struct Desktop { backend:Mutex<Option<Backend>>, resources:PathBuf, data:PathBuf, source_home:String, onboarding:Mutex<Onboarding>, updating:Mutex<bool> }
+struct Desktop { backend:Mutex<Option<Backend>>, resources:PathBuf, data:PathBuf, source_home:String, onboarding:Mutex<Onboarding>, updating:Mutex<bool>,
+    #[cfg(target_os = "macos")]
+    bridge: Mutex<Option<mcp_bridge::Bridge>>,
+}
 type Shared=Arc<Desktop>;
 // Windows canonical paths use a verbatim prefix that Node's TypeScript entrypoint
 // resolution cannot consume. Preserve native paths for Rust, but remove that
@@ -58,6 +63,18 @@ fn spawn_backend(state:&Desktop,mode:&str,root:&Path)->Result<Backend,String>{
     let mut child=cmd.current_dir(&runtime).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e|format!("Cannot start bundled archive runtime: {e}"))?;
     Ok(Backend{mode:mode.into(),root:root.into(),input:child.stdin.take().ok_or("Missing runtime input")?,output:BufReader::new(child.stdout.take().ok_or("Missing runtime output")?),child})
 }
+#[cfg(target_os = "macos")]
+fn spawn_backend_mcp(state: &Desktop, mode: &str, root: &Path) -> Result<Child, String> {
+    let bin=state.resources.join("bin");let runtime=state.resources.join("runtime");
+    let mut cmd=Command::new(bin.join("node"));
+    cmd.args(["--experimental-sqlite","--experimental-strip-types","--no-warnings"]).arg(runtime.join("src/mcp/server.ts"));
+    for (key,_) in std::env::vars(){if key.starts_with("WHATMCP_")||["OPENAI_API_KEY","NODE_OPTIONS","NODE_PATH"].contains(&key.as_str()){cmd.env_remove(key);}}
+    cmd.env("WHATMCP_HOME",root).env("WHATMCP_DESKTOP_MODE",mode)
+       .env("TMPDIR",state.data.join("runtime-home/tmp"))
+       .env("WHATMCP_USER_HOME",&state.source_home);
+    cmd.current_dir(runtime).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e|e.to_string())
+}
+
 fn profile_path(folder:&str,home:&str)->PathBuf {
     let folder=folder.trim();
     if folder=="~" {PathBuf::from(home)}
@@ -170,10 +187,24 @@ fn main(){
         let data=std::env::var_os("WHATMCP_DESKTOP_DATA").map(PathBuf::from).unwrap_or(app.path().app_data_dir()?);
         let source_home=std::env::var("HOME").or_else(|_|std::env::var("USERPROFILE")).unwrap_or_default();
         let prefs=Onboarding::load(&data);
-        let state=Arc::new(Desktop{backend:Mutex::new(None),resources,data,source_home,onboarding:Mutex::new(prefs.clone()),updating:Mutex::new(false)});
+        let state=Arc::new(Desktop{backend:Mutex::new(None),resources,data,source_home,onboarding:Mutex::new(prefs.clone()),updating:Mutex::new(false),
+            #[cfg(target_os = "macos")]
+            bridge: Mutex::new(None),
+        });
         let restored=(||->Result<Backend,String>{let (mode,root)=prefs.selected(&state.data)?;if mode!="existing"{std::fs::create_dir_all(&root).map_err(|e|e.to_string())?}let mut runtime=spawn_backend(&state,&mode,&root)?;if let Err(error)=runtime.ask("overview",json!({})){runtime.stop();return Err(error)}Ok(runtime)})();
         let backend=match restored{Ok(runtime)=>runtime,Err(error)=>{let root=state.data.join("profiles/demo");std::fs::create_dir_all(&root)?;*state.onboarding.lock().unwrap()=Onboarding{choice:"setup".into(),warning:Some(error),..Onboarding::default()};spawn_backend(&state,"demo",&root).map_err(std::io::Error::other)?}};
-        *state.backend.lock().unwrap()=Some(backend);app.manage(state);Ok(())
+        *state.backend.lock().unwrap()=Some(backend);
+        #[cfg(target_os = "macos")]
+        match mcp_bridge::Bridge::start(&state) {
+            Ok(bridge) => *state.bridge.lock().unwrap() = Some(bridge),
+            Err(error) => eprintln!("WhatMCP: desktop MCP bridge unavailable: {error}"),
+        }
+        app.manage(state);Ok(())
     }).invoke_handler(tauri::generate_handler![archive_call,switch_profile,onboarding_state,onboarding_action,open_fda_settings,update_info,check_update,install_update])
-    .build(tauri::generate_context!()).expect("Unable to initialize WhatMCP").run(|app,event|{if matches!(event,tauri::RunEvent::Exit){let state=app.state::<Shared>();if let Ok(mut runtime)=state.backend.lock(){if let Some(runtime)=runtime.as_mut(){runtime.stop()}};}});
+    .build(tauri::generate_context!()).expect("Unable to initialize WhatMCP").run(|app,event|{if matches!(event,tauri::RunEvent::Exit){let state=app.state::<Shared>();
+        #[cfg(target_os = "macos")]
+        if let Ok(mut slot) = state.bridge.lock() {
+            if let Some(bridge) = slot.take() { bridge.stop() }
+        }
+        if let Ok(mut runtime)=state.backend.lock(){if let Some(runtime)=runtime.as_mut(){runtime.stop()}};}});
 }
