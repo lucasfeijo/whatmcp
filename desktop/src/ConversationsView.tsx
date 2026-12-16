@@ -1,13 +1,149 @@
-import { useEffect,useState } from 'react';
-import { Search } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { CalendarDays, Search, X } from 'lucide-react';
 import { call } from './bridge';
-import type { Thread,Message } from './types';
-import { date,number } from './types';
-import { Avatar,Conversation,Empty,Loading } from './ui';
-export default function ConversationsView({threads,initial,onError,onTranscribe,onSearch}:{threads:Thread[];initial?:{id:string;ts?:number};onError:(s:string)=>void;onTranscribe:(id:string)=>void;onSearch:(id:string)=>void}){
-  const [selected,setSelected]=useState(initial?.id??threads[0]?.id??''),[around,setAround]=useState(initial?.ts),[filter,setFilter]=useState(''),[kind,setKind]=useState('all'),[messages,setMessages]=useState<Message[]>([]),[loading,setLoading]=useState(false),[day,setDay]=useState(''),[before,setBefore]=useState<{ts:number;id:string}|undefined>(),[hasMore,setHasMore]=useState(false);
-  const current=threads.find(t=>t.id===selected),visible=messages.filter(m=>kind==='all'||kind==='audio'&&m.kind==='audio'||kind==='transcribed'&&m.transcription_text);
-  useEffect(()=>{let active=true;setLoading(true);setBefore(undefined);const method=around?'conversation':'feed';const params=around?{thread_id:selected,around_ts:around,limit:100}:{thread_id:selected,limit:100};if(selected)call<any>(method,params).then(r=>{if(!active)return;const list:Message[]=Array.isArray(r)?r:r.messages;setMessages(list);setHasMore(!Array.isArray(r)&&r.hasMore);const last=list.at(-1);setBefore(last?{ts:last.ts,id:last.id}:undefined);}).catch(e=>onError(String(e))).finally(()=>{if(active)setLoading(false)});else setLoading(false);return()=>{active=false}},[selected,around,onError]);
-  async function loadMore(){if(!before)return;const r=await call<{messages:Message[];hasMore:boolean}>('feed',{thread_id:selected,last:before,limit:100});setMessages(m=>[...m,...r.messages]);setHasMore(r.hasMore);const last=r.messages.at(-1);if(last)setBefore({ts:last.ts,id:last.id});}
-  return <section className="conversations-page"><aside className="thread-list"><h1>Conversas</h1><label className="small-search"><Search size={19}/><input aria-label="Filtrar conversas" placeholder="Filtrar conversas" value={filter} onChange={e=>setFilter(e.target.value)}/></label><p className="thread-count">{number(threads.length)} conversas</p>{threads.filter(t=>(t.title??t.id).toLocaleLowerCase().includes(filter.toLocaleLowerCase())).map(t=><button key={t.id} className={`thread-row ${selected===t.id?'active':''}`} onClick={()=>{setSelected(t.id);setAround(undefined);setDay('')}}><Avatar name={t.title??t.id}/><div><h3>{t.title??t.id}</h3><small>{date(t.last_ts)}</small><p>{number(t.msg_count)} mensagens arquivadas</p></div></button>)}</aside><div className="conversation-main">{current?<><header className="conversation-header"><div><h1>{current.title??current.id}</h1><p>{current.kind==='group'?'Conversa em grupo':'Conversa individual'} · Histórico arquivado</p></div><button onClick={()=>onSearch(current.id)}><Search size={18}/>Buscar nesta conversa</button></header><div className="conversation-toolbar"><div className="text-tabs">{[['all','Todas'],['audio','Áudios'],['transcribed','Com transcrição']].map(([id,label])=><button key={id} className={kind===id?'active':''} onClick={()=>setKind(id)}>{label}</button>)}</div><label>Ir para data <input type="date" aria-label="Ir para data" value={day} onChange={e=>{setDay(e.target.value);setAround(e.target.value?new Date(e.target.value+'T12:00:00').getTime()/1000:undefined)}}/></label></div>{loading?<Loading/>:visible.length?<Conversation messages={visible} onTranscribe={onTranscribe} onError={onError}/>:<Empty title="Nenhuma mensagem nesta seleção"/>}{hasMore?<button className="load-more" onClick={()=>loadMore().catch(e=>onError(String(e)))}>Carregar mais mensagens</button>:null}<footer className="history-footer">Histórico de {date(current.first_ts)} a {date(current.last_ts)}</footer></>:<Empty title="Seu arquivo ainda não tem conversas" detail="Sincronize uma fonte ou selecione um arquivo existente em Ajustes."/>}</div></section>
+import { date, number, type Thread } from './types';
+import { Avatar, Empty, Loading } from './ui';
+import { chatDates, localDay, type ChatDates } from './chatDates';
+import ConversationHistory, { type HistoryFilter } from './ConversationHistory';
+
+type Props = {
+  threads: Thread[];
+  initial?: { id: string; ts?: number };
+  onSelect: (id: string) => void;
+  onError: (s: string) => void;
+  onTranscribe: (id: string) => void;
+  onSearch: (id: string) => void;
+};
+
+const filters = [
+  ['all', 'Todas'], ['audio', 'Áudios'], ['transcribed', 'Com transcrição'],
+] as const;
+
+function useChatDates() {
+  const [dates, setDates] = useState(() => chatDates(new Date()));
+  useEffect(() => {
+    const next = new Date();
+    next.setHours(24, 0, 0, 0);
+    const timer = setTimeout(() => setDates(chatDates(new Date())), next.getTime() - Date.now());
+    return () => clearTimeout(timer);
+  }, [dates]);
+  return dates;
+}
+
+export default function ConversationsView({ threads, initial, onSelect, ...actions }: Props) {
+  const [filter, setFilter] = useState('');
+  const [rows, setRows] = useState<Thread[]>(threads);
+  const [other, setOther] = useState<Thread>();
+  const [unavailable, setUnavailable] = useState<string>();
+  const [first] = useState(threads[0]?.id);
+  const selected = initial?.id ?? first ?? threads[0]?.id;
+  const current = threads.find(t => t.id === selected) ??
+    (other?.id === selected ? other : undefined);
+  const dates = useChatDates();
+  const query = filter.trim();
+  const { onError } = actions;
+
+  // Search the archive as well as the 300 recent conversations in App.
+  // Its periodic refresh should not reset the selection or the reading position.
+  useEffect(() => {
+    let active = true;
+    const timer = setTimeout(() => {
+      call<Thread[]>('threads', { query, preview: true })
+        .then(result => { if (active) setRows(result); })
+        .catch(error => { if (active) onError(String(error)); });
+    }, query ? 150 : 0);
+    return () => { active = false; clearTimeout(timer); };
+  }, [query, threads[0]?.id, threads[0]?.last_ts, onError]);
+
+  // Search and Activity can also link directly to an older thread.
+  useEffect(() => {
+    if (!selected || current) return;
+    let active = true;
+    call<Thread[]>('threads', { query: selected }).then(result => {
+      if (!active) return;
+      const match = result.find(t => t.id === selected);
+      if (match) setOther(match);
+      else setUnavailable(selected);
+    }).catch(error => { if (active) { setUnavailable(selected); onError(String(error)); } });
+    return () => { active = false; };
+  }, [selected, current, onError]);
+
+  return <section className="conversations-page">
+    <aside className="thread-list">
+      <h1>Conversas</h1>
+      <label className="small-search">
+        <Search size={17}/>
+        <input aria-label="Filtrar conversas" placeholder="Pesquisar conversas" maxLength={300}
+          value={filter} onChange={event => setFilter(event.target.value)}/>
+        {filter && <button className="icon-button" aria-label="Limpar filtro" onClick={() => setFilter('')}><X size={16}/></button>}
+      </label>
+      <div className="thread-rows">
+        {rows.map(thread => {
+          const title = thread.title || thread.id;
+          return <button key={thread.id} className="thread-row" aria-current={selected === thread.id}
+            onClick={() => { setOther(thread); onSelect(thread.id); }}>
+            <Avatar name={title} group={thread.kind === 'group'}/>
+            <span className="thread-summary">
+              <span className="thread-heading">
+                <strong title={title}>{title}</strong>
+                <time title={date(thread.last_ts)}>{dates.lastMessage(thread.last_ts)}</time>
+              </span>
+              <span className="thread-preview" dir="auto">{thread.preview ?? `${number(thread.msg_count)} mensagens`}</span>
+            </span>
+          </button>;
+        })}
+        {!rows.length && <Empty title="Nenhuma conversa encontrada"/>}
+      </div>
+    </aside>
+    {current
+      ? <ThreadPane key={current.id} thread={current} dates={dates} target={initial?.ts} {...actions}/>
+      : selected && unavailable === selected ? <Empty title="Conversa indisponível neste arquivo"/>
+      : selected ? <Loading/> : <Empty title="Seu arquivo ainda não tem conversas"
+          detail="Sincronize uma fonte ou selecione um arquivo existente em Ajustes."/>}
+  </section>;
+}
+
+function ThreadPane({ thread, dates, target, onSearch, onTranscribe, onError }:
+  Pick<Props, 'onSearch' | 'onTranscribe' | 'onError'> & { thread: Thread; dates: ChatDates; target?: number }) {
+  const [kind, setKind] = useState<HistoryFilter>('all');
+  const [day, setDay] = useState('');
+  const [useTarget, setUseTarget] = useState(true);
+  const around = day ? new Date(day + 'T00:00:00').getTime() / 1000 : useTarget ? target : undefined;
+  const title = thread.title || thread.id;
+
+  function navigate(value: string) {
+    setDay(value);
+    setUseTarget(false);
+  }
+
+  return <div className="conversation-main">
+    <header className="conversation-header">
+      <Avatar name={title} group={thread.kind === 'group'}/>
+      <div>
+        <h2 title={title}>{title}</h2>
+        <p title={`Histórico de ${date(thread.first_ts)} a ${date(thread.last_ts)}`}>
+          {thread.kind === 'group' ? 'Grupo' : 'Conversa individual'} · {number(thread.msg_count)} {thread.msg_count === 1 ? 'mensagem' : 'mensagens'}
+        </p>
+      </div>
+      <button className="icon-button" title="Buscar nesta conversa" aria-label="Buscar nesta conversa"
+        onClick={() => onSearch(thread.id)}><Search size={20}/></button>
+    </header>
+    <div className="conversation-toolbar">
+      <div className="text-tabs" role="group" aria-label="Filtrar mensagens">
+        {filters.map(([id, label]) =>
+          <button key={id} aria-pressed={kind === id} onClick={() => setKind(id)}>{label}</button>)}
+      </div>
+      <label className={day ? 'date-picker chosen' : 'date-picker'}>
+        <CalendarDays size={16}/>
+        <span>{day ? day.split('-').reverse().join('/') : 'Ir para data'}</span>
+        <input type="date" aria-label="Ir para data" title="Ir para data" value={day}
+          min={localDay(new Date(thread.first_ts * 1000))} max={localDay(new Date(thread.last_ts * 1000))}
+          onClick={event => event.currentTarget.showPicker?.()}
+          onChange={event => navigate(event.target.value)}/>
+      </label>
+      {day && <button className="icon-button" aria-label="Limpar data" onClick={() => navigate('')}><X size={16}/></button>}
+    </div>
+    <ConversationHistory key={`${kind}-${around ?? 'latest'}`} thread={thread} dates={dates} kind={kind}
+      around={around} day={day} onLatest={() => navigate('')} onError={onError} onTranscribe={onTranscribe}/>
+  </div>;
 }

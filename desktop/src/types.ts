@@ -1,5 +1,5 @@
 export type Page='search'|'conversations'|'activity'|'settings';
-export type Thread={id:string;title:string|null;kind:string;msg_count:number;first_ts:number;last_ts:number};
+export type Thread={id:string;title:string|null;kind:string;msg_count:number;first_ts:number;last_ts:number;preview?:string};
 export type Person={sender_id:string;display_name:string|null};
 export type Message={id:string;ts:number;sender_name:string;text:string|null;kind:string;is_from_me:number;transcription_text?:string|null;transcription_status?:string;transcription_stale?:boolean;index_pending?:boolean};
 export type Hit={window_id:number;thread_id:string;thread_title:string|null;start_ts:number;end_ts:number;text:string;speakers:string;bm25_rank:number|null;vec_rank:number|null;strong:boolean};
