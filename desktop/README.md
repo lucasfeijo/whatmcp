@@ -121,3 +121,19 @@ Primary references: [Tauri updater](https://v2.tauri.app/plugin/updater/),
 [Apple file permissions and responsible code](https://developer.apple.com/forums/thread/678819),
 [Apple App Sandbox](https://developer.apple.com/documentation/security/app-sandbox),
 [Apple SpeechAnalyzer](https://developer.apple.com/documentation/speech/speechanalyzer).
+
+## MCP through the macOS app
+
+The app hosts a private same-user Unix socket in its Application Support directory
+(`mcp/stdio.sock`, socket0600, parent0700). Configure the MCP client to execute
+`Contents/Resources/bin/node` with `Contents/Resources/runtime/scripts/desktop-mcp.mjs`
+from the installed WhatMCP.app. The relay starts the app using LaunchServices when
+needed; it never opens the protected WhatsApp source itself. Select the existing
+archive in the app before connecting. Changing profiles requires reconnecting MCP. On macOS the last explicitly selected
+archive is reopened on app restart, without starting collection.
+
+Read tools use an app-owned MCP worker. Incremental `sync_archive` is handled by
+the app's existing native collection job and then its embedding job. The five-minute
+capture authorization in Dados e acesso still applies; the bridge never grants it.
+Full re-import is rejected explicitly. No TCP listener, bearer token or new background
+scheduler is installed. Closing the app stops the bridge and its MCP workers.

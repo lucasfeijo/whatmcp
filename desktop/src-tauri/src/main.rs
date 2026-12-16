@@ -3,6 +3,7 @@ use serde_json::{json, Value};
 use std::{io::{BufRead, BufReader, Write}, path::{Path, PathBuf}, process::{Child, ChildStdin, ChildStdout, Command, Stdio}, sync::{Arc, Mutex}, time::Duration};
 use tauri::{Emitter, Manager};
 use tauri_plugin_updater::UpdaterExt;
+#[cfg(unix)] mod mcp_bridge;
 
 struct Backend { mode:String, root:PathBuf, child: Child, input: ChildStdin, output: BufReader<ChildStdout> }
 impl Backend {
@@ -16,7 +17,7 @@ impl Backend {
     }
     fn stop(&mut self){let _=self.ask("shutdown",json!({}));let _=self.child.kill();let _=self.child.wait();}
 }
-struct Desktop { backend:Mutex<Option<Backend>>, resources:PathBuf, data:PathBuf, source_home:String, updating:Mutex<bool> }
+struct Desktop { backend:Mutex<Option<Backend>>, resources:PathBuf, data:PathBuf, source_home:String, updating:Mutex<bool>, #[cfg(unix)] bridge:Mutex<Option<mcp_bridge::Bridge>> }
 type Shared=Arc<Desktop>;
 fn spawn_backend(state:&Desktop,mode:&str,root:&Path)->Result<Backend,String>{
     std::fs::create_dir_all(state.data.join("runtime-home/tmp")).map_err(|e|e.to_string())?;
@@ -34,6 +35,19 @@ fn spawn_backend(state:&Desktop,mode:&str,root:&Path)->Result<Backend,String>{
     let mut child=cmd.current_dir(&runtime).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e|format!("Cannot start bundled archive runtime: {e}"))?;
     Ok(Backend{mode:mode.into(),root:root.into(),input:child.stdin.take().ok_or("Missing runtime input")?,output:BufReader::new(child.stdout.take().ok_or("Missing runtime output")?),child})
 }
+#[cfg(unix)]
+fn spawn_backend_mcp(state:&Desktop)->Result<Child,String>{
+    let (mode,root)={let guard=state.backend.lock().map_err(|_|"Runtime unavailable")?;let b=guard.as_ref().ok_or("Open WhatMCP.app and select your archive first")?;
+        if b.mode=="demo" {return Err("Select your existing archive in WhatMCP.app before connecting MCP".into())} (b.mode.clone(),b.root.clone())};
+    let bin=state.resources.join("bin");let runtime=state.resources.join("runtime");
+    let mut cmd=Command::new(bin.join("node"));
+    cmd.args(["--experimental-sqlite","--experimental-strip-types","--no-warnings"]).arg(runtime.join("src/mcp/server.ts"));
+    for (key,_) in std::env::vars(){if key.starts_with("WHATMCP_")||["OPENAI_API_KEY","NODE_OPTIONS","NODE_PATH"].contains(&key.as_str()){cmd.env_remove(key);}}
+    cmd.env("WHATMCP_HOME",root).env("WHATMCP_DESKTOP_MODE",mode)
+       .env("TMPDIR",state.data.join("runtime-home/tmp"))
+       .env("WHATMCP_USER_HOME",&state.source_home);
+    cmd.current_dir(runtime).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e|e.to_string())
+}
 fn overview(state:&Desktop)->Result<Value,String>{state.backend.lock().map_err(|_|"Runtime unavailable")?.as_mut().ok_or("Runtime unavailable")?.ask("overview",json!({}))}
 #[tauri::command]
 async fn archive_call(state:tauri::State<'_,Shared>,method:String,params:Value)->Result<Value,String>{
@@ -49,7 +63,15 @@ async fn switch_profile(state:tauri::State<'_,Shared>,mode:String,folder:Option<
         let root=if mode=="existing"{let path=PathBuf::from(folder.ok_or("Select a profile folder")?);if !path.is_absolute()||!path.join("config.json").is_file(){return Err("Select an existing WhatMCP folder containing config.json".into())}path.canonicalize().map_err(|e|e.to_string())?}else{let path=state.data.join("profiles").join(&mode);std::fs::create_dir_all(&path).map_err(|e|e.to_string())?;path};
         // Probe the new runtime before replacing the current one; no migrations for existing.
         let mut next=spawn_backend(&state,&mode,&root)?;let info=match next.ask("overview",json!({})){Ok(v)=>v,Err(e)=>{next.stop();return Err(e)}};
-        if let Some(old)=backend.as_mut(){old.stop()}*backend=Some(next);Ok(info)
+        if let Some(old)=backend.as_mut(){old.stop()}*backend=Some(next);
+        #[cfg(unix)] {
+            use std::os::unix::fs::OpenOptionsExt;
+            let path=state.data.join("mcp-profile.json");let tmp=state.data.join("mcp-profile.tmp");
+            let mut file=std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp).map_err(|e|e.to_string())?;
+            serde_json::to_writer(&mut file,&json!({"mode":mode,"root":root})).map_err(|e|e.to_string())?;
+            file.sync_all().map_err(|e|e.to_string())?;std::fs::rename(tmp,path).map_err(|e|e.to_string())?;
+        }
+        Ok(info)
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
@@ -91,9 +113,21 @@ fn main(){
         let resources=if cfg!(debug_assertions){PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources")}else{app.path().resource_dir()?};
         let data=std::env::var_os("WHATMCP_DESKTOP_DATA").map(PathBuf::from).unwrap_or(app.path().app_data_dir()?);
         let source_home=std::env::var("HOME").or_else(|_|std::env::var("USERPROFILE")).unwrap_or_default();
-        let state=Arc::new(Desktop{backend:Mutex::new(None),resources,data,source_home,updating:Mutex::new(false)});
-        let root=state.data.join("profiles/demo");std::fs::create_dir_all(&root)?;let backend=spawn_backend(&state,"demo",&root).map_err(std::io::Error::other)?;
-        *state.backend.lock().unwrap()=Some(backend);app.manage(state);Ok(())
+        let state=Arc::new(Desktop{backend:Mutex::new(None),resources,data,source_home,updating:Mutex::new(false),#[cfg(unix)] bridge:Mutex::new(None)});
+        let root=state.data.join("profiles/demo");std::fs::create_dir_all(&root)?;
+        #[allow(unused_mut)] let mut selected=("demo".to_owned(),root);
+        #[cfg(unix)] if let Ok(bytes)=std::fs::read(state.data.join("mcp-profile.json")) {
+            if let Ok(saved)=serde_json::from_slice::<Value>(&bytes) {
+                if let (Some(mode),Some(root))=(saved["mode"].as_str(),saved["root"].as_str()) {
+                    let root=PathBuf::from(root);
+                    if ["existing","archive"].contains(&mode)&&root.is_absolute()&&root.join("config.json").is_file() {selected=(mode.into(),root);}
+                }
+            }
+        }
+        let backend=spawn_backend(&state,&selected.0,&selected.1).map_err(std::io::Error::other)?;
+        *state.backend.lock().unwrap()=Some(backend);
+        #[cfg(unix)] { *state.bridge.lock().unwrap()=Some(mcp_bridge::Bridge::start(&state).map_err(std::io::Error::other)?); }
+        app.manage(state);Ok(())
     }).invoke_handler(tauri::generate_handler![archive_call,switch_profile,open_fda_settings,update_info,check_update,install_update])
-    .build(tauri::generate_context!()).expect("Unable to initialize WhatMCP").run(|app,event|{if matches!(event,tauri::RunEvent::Exit){let state=app.state::<Shared>();if let Ok(mut runtime)=state.backend.lock(){if let Some(runtime)=runtime.as_mut(){runtime.stop()}};}});
+    .build(tauri::generate_context!()).expect("Unable to initialize WhatMCP").run(|app,event|{if matches!(event,tauri::RunEvent::Exit){let state=app.state::<Shared>();#[cfg(unix)] {if let Ok(bridge)=state.bridge.lock(){if let Some(bridge)=bridge.as_ref(){bridge.stop()}}} if let Ok(mut runtime)=state.backend.lock(){if let Some(runtime)=runtime.as_mut(){runtime.stop()}};}});
 }
