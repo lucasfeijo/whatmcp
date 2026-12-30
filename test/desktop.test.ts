@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync,writeFileSync,readFileSync,statSync,mkdirSync,symlinkSync,existsSync } from 'node:fs';
+import { realpathSync,rmSync,mkdtempSync,writeFileSync,readFileSync,statSync,mkdirSync,symlinkSync,existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -85,7 +85,10 @@ test('desktop archive commands and jobs work entirely with synthetic fixtures',a
   }finally{child.stdin.end();await new Promise<void>(r=>child.once('close',()=>r()));}
 });
 
-test('macOS collector reads only a synthetic source and rejects expired and symlink paths',{skip:process.platform!=='darwin'||!process.env.WHATMCP_TEST_COLLECTOR},()=>{
+test('macOS collector reads only a synthetic source and rejects expired and symlink paths',{skip:process.platform!=='darwin'||!process.env.WHATMCP_TEST_COLLECTOR},t=>{
+  // macOS aliases /private/var to /var. The native reader rejects symlinked paths.
+  const root=realpathSync(mkdtempSync(join(process.cwd(),'whatmcp-collector-test-')));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
   const binary=process.env.WHATMCP_TEST_COLLECTOR!,home=mkdtempSync(join(root,'source-')),group=join(home,'Library/Group Containers/group.net.whatsapp.WhatsApp.shared');mkdirSync(group,{recursive:true});
   const live=new DatabaseSync(join(group,'ChatStorage.sqlite'));live.exec('PRAGMA journal_mode=WAL;PRAGMA wal_autocheckpoint=0;CREATE TABLE fixture(id INTEGER);INSERT INTO fixture VALUES(42)');
   const source=readFileSync(join(group,'ChatStorage.sqlite'));
