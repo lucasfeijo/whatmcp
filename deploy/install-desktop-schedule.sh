@@ -28,5 +28,6 @@ fi
 if ! launchctl print "$domain/$label" >/dev/null 2>&1; then
   launchctl bootstrap "$domain" "$target"
 fi
-launchctl print "$domain/$label" | grep -E 'program =|run interval =|last exit code|state = '
+launchctl print "$domain/$label" | grep -E 'program =|last exit code|state = '
+echo 'Schedule: at login and at every odd hour, local time. Missed times coalesce on wake.'
 echo 'Check WhatMCP → Ajustes → Sincronização to opt in for the selected profile.'

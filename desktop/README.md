@@ -71,9 +71,10 @@ A desktop upgrade alone never changes an existing CLI timer.
    after two hours while the Mac is awake. A successful manual capture alone
    does not test the timer.
 
-At login and every 7,200 seconds while logged in, launchd starts the app executable
-with `--scheduled-sync`. This process runs independently of open windows. Sleep
-can delay or skip intervals. It checks completed setup and a private, profile-bound
+At login and at each odd hour of local time (01:00, 03:00, …, 23:00),
+launchd starts the app executable with `--scheduled-sync`. The calendar timer
+coalesces missed events into one run on wake. It does not keep the Mac awake.
+The process runs independently of open windows. It checks completed setup and a private, profile-bound
 opt-in in Application Support. A CLI interval in config.json alone never authorizes
 a collection. Each run limits the collector to five minutes, retries a changing
 source once within that deadline and uses the normal archive lock. The configured
