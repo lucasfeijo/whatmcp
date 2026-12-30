@@ -52,14 +52,24 @@ and long-running backend compatibility need an integration test before rollout.
 ## Scheduled collection on macOS
 
 Install the signed build in `/Applications/WhatMCP.app` and finish selecting the
-archive. If the legacy `com.whatmcp.sync` agent is installed, wait for any running
-job, unload it and keep its plist outside LaunchAgents for rollback. Run
-`deploy/install-desktop-schedule.sh` as the logged-in user. It installs the
-per-user `com.whatmcp.desktop.sync` timer. In **Ajustes → Sincronização**, opt in
-for the selected profile. For an immediate run after opting in, use
-`launchctl kickstart "gui/$(id -u)/com.whatmcp.desktop.sync"`. Check **Atividade**
-for the time and result. If access is denied, check WhatMCP in System Settings →
-Privacy & Security → Files & Folders and grant access to WhatsApp's shared data.
+archive. Download the matching source checkout for the timer installer.
+A desktop upgrade alone never changes an existing CLI timer.
+
+1. On a Mac with an existing CLI installation, check
+   `launchctl print "gui/$(id -u)/com.whatmcp.sync"`. Wait for any active job
+   to finish. If loaded, run `launchctl bootout "gui/$(id -u)/com.whatmcp.sync"`.
+   Move `~/Library/LaunchAgents/com.whatmcp.sync.plist` outside LaunchAgents
+   and keep it for rollback. Unloading alone leaves the old job ready for login.
+2. From the repository root, run `deploy/install-desktop-schedule.sh` as the
+   logged-in user. It verifies the app and installs `com.whatmcp.desktop.sync`.
+3. In **Ajustes → Sincronização**, opt in for the selected profile. In System
+   Settings → Privacy & Security → Files & Folders, allow WhatMCP to access
+   WhatsApp’s shared data. The folder may first appear after an attempted read.
+4. To test immediately, run
+   `launchctl kickstart "gui/$(id -u)/com.whatmcp.desktop.sync"`.
+   Check the scheduled result in **Atividade**. Confirm another successful run
+   after two hours while the Mac is awake. A successful manual capture alone
+   does not test the timer.
 
 At login and every 7,200 seconds while logged in, launchd starts the app executable
 with `--scheduled-sync`. This process runs independently of open windows. Sleep
