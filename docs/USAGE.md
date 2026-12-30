@@ -27,13 +27,15 @@ npm run setup
 
 The CLI wizard checks source permissions, offers provider/audio settings, imports
 messages, estimates embedding cost before confirmation, and calibrates search.
-It also offers background sync with a default interval of six hours. Choose `0`
-to keep sync manual. This differs from the desktop wizard, which uses manual jobs
-and does not install a scheduler.
+The CLI offers a six-hour background schedule. When using WhatMCP.app on macOS,
+skip CLI setup or choose `0` on a fresh CLI installation. Follow the
+[desktop schedule guide](../desktop/README.md#scheduled-collection-on-macos)
+to enable two-hour updates. The desktop agent requires an explicit opt-in.
 
-For live macOS capture, the terminal or MCP client that launches the CLI needs
-user-granted Full Disk Access. `setup` and `doctor` check readability. Browsing
-an already-built archive does not need access to WhatsApp's protected source.
+The CLI, a scheduled Node process and WhatMCP.app can have different macOS
+permissions. For desktop collection through an MCP client, use the
+[app bridge](../desktop/README.md#mcp-through-the-macos-app). Browsing an
+existing archive does not need access to WhatsApp’s protected source.
 
 For manual setup, select the source first, then run only the steps you want:
 
@@ -139,7 +141,18 @@ appear in a completed interval; rescan relevant intervals after those changes.
 
 ## Scheduling and job supervision
 
-On macOS, the CLI can install a per-user LaunchAgent separately from the MCP server:
+### macOS desktop
+
+Use the [desktop agent](../desktop/README.md#scheduled-collection-on-macos)
+for automatic collection with the app closed. The steps below are for the
+standalone CLI. Running both schedulers can cause duplicate attempts.
+
+### Standalone CLI
+
+On macOS the CLI can install a per-user LaunchAgent that runs an external
+Node binary. Starting with [macOS 27](https://developer.apple.com/documentation/macos-release-notes/macos-27-release-notes),
+reads of another developer’s app group are denied by default without a prompt.
+A working manual import in the app does not establish permission for this job.
 
 ```sh
 npm run wa -- sync-every 6    # explicitly enable a six-hour schedule
@@ -167,9 +180,9 @@ macOS and Linux retain the existing acquisition, lock and scheduled transcriptio
 Logs live in the profile's `logs/sync.log`. See [Windows scheduling](WINDOWS.md#scheduled-collection)
 for the separate Task Scheduler workflow.
 
-The desktop app has its own capture deadline and manual job controls. It neither
-installs nor changes existing schedules. Coordinate existing writers before
-upgrades or maintenance on a shared profile.
+The CLI commands above do not control the desktop timer. Use **Ajustes →
+Sincronização** to revoke desktop collection and **Atividade** to check the
+result. Coordinate existing writers before maintaining a shared profile.
 
 ## Backups
 

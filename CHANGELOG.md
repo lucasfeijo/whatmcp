@@ -2,6 +2,19 @@
 
 Notable changes to this fork of WhatMCP are recorded here.
 
+## [Unreleased]
+
+### macOS scheduled sync
+
+- WhatMCP can now import on login and every two hours through the app’s native
+  collector. It catches up after sleep and shows the latest result in Activity.
+  Manual and MCP captures keep their five-minute authorization.
+- Existing CLI timers still use Node and its own macOS permissions. Follow the
+  [migration guide](desktop/README.md#scheduled-collection-on-macos) to retire
+  the old timer, install the desktop schedule, and enable the selected profile.
+  Each Mac needs its own WhatsApp shared-data permission. A new ad hoc build
+  may require renewing it.
+
 ## [0.3.0] - 2026-10-08
 
 ### Added

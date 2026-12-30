@@ -3,7 +3,7 @@ import { listen } from '@tauri-apps/api/event';
 import { Download,RefreshCw } from 'lucide-react';
 import { native,shell } from './bridge';
 export default function UpdatePanel({busy,onError}:{busy:boolean;onError:(s:string)=>void}){
-  const [info,setInfo]=useState({version:'0.3.0',configured:false}),[update,setUpdate]=useState<{version:string;notes:string}|null>(null),[checking,setChecking]=useState(false),[installing,setInstalling]=useState(false),[checked,setChecked]=useState(false),[progress,setProgress]=useState<{downloaded:number;total:number|null}>({downloaded:0,total:null}),[confirm,setConfirm]=useState(false);
+  const [info,setInfo]=useState({version:'0.3.1',configured:false}),[update,setUpdate]=useState<{version:string;notes:string}|null>(null),[checking,setChecking]=useState(false),[installing,setInstalling]=useState(false),[checked,setChecked]=useState(false),[progress,setProgress]=useState<{downloaded:number;total:number|null}>({downloaded:0,total:null}),[confirm,setConfirm]=useState(false);
   useEffect(()=>{if(!native)return;shell<typeof info>('update_info').then(setInfo).catch(e=>onError(String(e)));let off:(()=>void)|undefined;void listen<typeof progress>('update-progress',e=>setProgress(e.payload)).then(v=>{off=v});return()=>off?.()},[onError]);
   async function check(){setChecking(true);try{setUpdate(await shell('check_update'));setChecked(true)}catch(e){onError(String(e))}finally{setChecking(false)}}
   async function install(){if(!update)return;setConfirm(false);setInstalling(true);try{await shell('install_update',{version:update.version})}catch(e){onError(String(e));setInstalling(false)}}

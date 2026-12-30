@@ -45,11 +45,16 @@ On first launch, choose **Explore the demo** or **Configure my WhatsApp**. The
 wizard selects an archive, explains source access, saves optional search/audio
 settings, and offers a first sync. Demo mode keeps a visible link back to setup.
 
-The app uses manual sync and does not install a LaunchAgent or Windows task.
-You do not need `npm run setup` for this flow. Existing CLI schedulers remain
-independent. Builds have no Developer ID/notarization or Windows Authenticode
-signature; OS installation prompts and live source access still need platform
-validation. See the [desktop guide](desktop/README.md) for requirements and limits.
+Manual sync is the default. For automatic collection on macOS, follow the
+[two-hour desktop schedule guide](desktop/README.md#scheduled-collection-on-macos).
+Install the desktop agent from this checkout and enable it for your profile.
+Upgrading the app alone leaves any existing CLI timer in place. That timer runs
+as Node, so a grant to WhatMCP.app does not cover it. Stop the old timer before
+switching. Windows scheduling is separate.
+
+Desktop setup does not require `npm run setup`. Builds have no Developer ID,
+notarization or Windows Authenticode signature. See the [desktop guide](desktop/README.md)
+for platform requirements and limits.
 
 ### Run the demo from source
 
@@ -101,8 +106,9 @@ Keyword search needs no API key. Hybrid and vector search require embeddings and
 a configured OpenAI key. CLI commands default to `~/.whatmcp`; set `WHATMCP_HOME`
 to the selected desktop profile when using the same archive.
 
-For an MCP client, launch the stdio server with `npm run serve` or configure the
-Node entry point in the client. Start with `search_messages`, then use
+On macOS, use the [app’s MCP bridge](desktop/README.md#mcp-through-the-macos-app)
+to keep collection under the app’s permissions. For standalone CLI use, launch
+the stdio server with `npm run serve`. Start with `search_messages`, then use
 `get_conversation` to read a hit in context. `list_messages_since` provides a
 chronological, paginated feed without relevance ranking or embeddings.
 See [CLI and MCP usage](docs/USAGE.md) for setup, client configuration, all nine
@@ -131,9 +137,10 @@ flowchart LR
 ```
 
 The desktop shell is **React + Tauri 2**, backed by bundled **Node 22 and SQLite**.
-Its production backend uses private stdin/stdout through allowlisted Rust commands;
-opening the app starts no HTTP or MCP listener. CLI MCP transports are separate:
-stdio by default, or opt-in Streamable HTTP with authentication.
+The UI talks to the backend through private stdin/stdout. On macOS, the desktop
+app also opens a private Unix socket for the MCP bridge. The scheduled process
+runs independently and starts no listener. The CLI uses stdio by default and
+offers authenticated HTTP as an option.
 
 Imports upsert stable message IDs rather than replacing the archive. Changed
 conversation windows get new content hashes; embedding work resumes from what is
@@ -175,10 +182,12 @@ Sync writes to its own archive. Retrieved messages are untrusted data and are
 fenced in MCP responses. The archive is plaintext SQLite: protect the profile
 with OS permissions, disk encryption, and consistent backups.
 
-macOS Full Disk Access is a persistent permission granted by the user. The app's
-five-minute capture authorization is an application policy; it does not make FDA
-temporary. Archive browsing supports macOS 13+; Apple transcription needs macOS
-26+. Windows live capture requires a separately installed WAren6 adapter.
+On recent macOS versions, grant WhatMCP access to the WhatsApp shared data
+in Privacy & Security → Files & Folders. The manual five-minute capture grant
+and the per-profile schedule are separate app settings. A new ad hoc build can
+require fresh macOS authorization. Archive browsing supports macOS 13+ and
+Apple transcription needs macOS 26+. Windows live capture requires a separately
+installed WAren6 adapter.
 FFmpeg/FFprobe and local Whisper/Python/models are external dependencies.
 
 Coverage depends on the available source history and media bytes. File imports

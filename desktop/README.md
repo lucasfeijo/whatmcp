@@ -43,11 +43,60 @@ development localhost preview accepts only its own synthetic demo. There are no
 generic filesystem, shell, SQL or arbitrary executable commands exposed to UI.
 
 Workers use the existing WhatMCP SQLite sync lock. Closing, cancellation or lease
-expiry terminates only the app-owned worker process tree. No launch agent, service,
-MCP config or existing scheduler is installed, stopped or changed. Completed archive
-work persists; interrupted job history is recoverable. Selecting an existing profile
+expiry terminates only the interactive worker process tree. The app does not change
+the MCP configuration or install services at startup. Completed archive work persists.
+Interrupted manual job history is recoverable. Selecting an existing profile
 can still overlap reads with an existing server; production migration coordination
 and long-running backend compatibility need an integration test before rollout.
+
+## Scheduled collection on macOS
+
+Install the signed build in `/Applications/WhatMCP.app` and finish selecting the
+archive. Download the matching source checkout for the timer installer.
+A desktop upgrade alone never changes an existing CLI timer.
+
+1. On a Mac with an existing CLI installation, check
+   `launchctl print "gui/$(id -u)/com.whatmcp.sync"`. Wait for any active job
+   to finish. If loaded, run `launchctl bootout "gui/$(id -u)/com.whatmcp.sync"`.
+   Move `~/Library/LaunchAgents/com.whatmcp.sync.plist` outside LaunchAgents
+   and keep it for rollback. Unloading alone leaves the old job ready for login.
+2. From the repository root, run `deploy/install-desktop-schedule.sh` as the
+   logged-in user. It verifies the app and installs `com.whatmcp.desktop.sync` and its wake helper.
+3. In **Ajustes → Sincronização**, opt in for the selected profile. In System
+   Settings → Privacy & Security → Files & Folders, allow WhatMCP to access
+   WhatsApp’s shared data. The folder may first appear after an attempted read.
+4. To test immediately, run
+   `launchctl kickstart "gui/$(id -u)/com.whatmcp.desktop.sync"`.
+   Check the scheduled result in **Atividade**. Confirm another successful run
+   after two hours while the Mac is awake. A successful manual capture alone
+   does not test the timer.
+
+At login and at each odd hour of local time (01:00, 03:00, …, 23:00),
+launchd starts the app executable with `--scheduled-sync`. The calendar timer
+coalesces missed events into one run on wake. It does not keep the Mac awake.
+The process runs independently of open windows. It checks completed setup and a private, profile-bound
+opt-in in Application Support. A CLI interval in config.json alone never authorizes
+a collection. Each run limits the collector to five minutes, retries a changing
+source once within that deadline and uses the normal archive lock. The configured
+audio batch runs before semantic indexing, even if audio after *manual* imports
+is disabled. A failed audio batch leaves message indexing available. With a provider
+key, embeddings send selected text to OpenAI. GPT transcription sends audio when
+selected. Cycle status is written separately to `desktop-schedule-status.json`.
+
+A brief maintenance wake can suspend capture until the five-minute deadline
+expires. The companion `com.whatmcp.desktop.wake` checks job metadata every
+five minutes of awake time. It retries a capture or import timeout in the
+current two-hour window if the Mac has slept since that run started and has
+been awake for at least a minute. A later sleep after a timeout also counts,
+since the system reports only the most recent sleep. It skips normal
+successes, permission errors, disabled profiles and the edges of calendar slots.
+The helper never opens WhatsApp data or the archive database.
+
+Disable automatic collection in **Ajustes → Sincronização** to revoke the grant.
+It does not change the five-minute interactive and MCP authorization. To remove the
+timer after disabling, boot out both per-user jobs and move their plists out
+of `~/Library/LaunchAgents`. The helper script lives in the app’s Application
+Support folder (`retry-after-wake.sh`). Do not load the desktop and CLI timers together.
 
 ## macOS collection and FDA
 
@@ -61,15 +110,18 @@ a busy source can fail and require retry. Stronger live-snapshot validation rema
 part of real-platform testing. Private DB captures are deleted after import; copied
 media stays with the archive.
 
-Full Disk Access is user-granted persistent TCC authorization in System Settings.
-The five-minute app lease is an application policy, not temporary native FDA.
-Revoking it stops this app's capture job; removing OS access is a separate user action.
-The app is distributed outside App Sandbox. Private pipes are narrower than a
-listener, but the trusted Node runtime is not OS-confined from other readable files.
-Neither the helper's actual TCC attribution nor FDA persistence across ad hoc updates
-has been verified. Test first-grant, denial, expiry, revocation, upgrades and parent/
-helper identity in a disposable macOS VM before live collection. No FDA was granted
-or requested during development tests.
+macOS controls protected-folder access independently of the app. The manual
+five-minute capture grant does not change system permissions. The automatic
+grant is separate and scoped to one profile. Only the native collector needs
+the protected files. Do not give a generic Node installation Full Disk Access.
+The app runs outside App Sandbox, so its trusted runtime is not OS-confined
+from other readable files.
+
+Ad hoc macOS builds have a different identity after a binary change. An old
+permission can still appear enabled even though the new code no longer matches
+it. Reauthorize access to the WhatsApp shared data for the updated app if
+necessary. For releases, use an appropriate stable personal signing identity
+and validate both the code requirement and collection after updating.
 
 Apple Speech **and Dictation** use SpeechAnalyzer and require macOS 26+. Their helper
 is compiled into the bundle; users don't need Xcode. Model downloads and speech
