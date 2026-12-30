@@ -10,6 +10,7 @@ import { mediaPath } from '../transcription/media.ts';
 import { configSnapshot, saveSettings } from './settings.ts';
 import { seedDemo, demoVector } from './demo.ts';
 import { closeStores } from '../store.ts';
+import { scheduleOverview, setSchedule } from './schedule.ts';
 import { setupReadiness } from './readiness.ts';
 
 const query=z.object({query:z.string().trim().min(1).max(2000),mode:z.enum(['hybrid','bm25','vector']).default('hybrid'),thread:z.string().max(300).optional(),sender:z.string().max(300).optional(),threadId:z.string().max(300).optional(),senderId:z.string().max(300).optional(),after:z.number().int().optional(),before:z.number().int().optional(),kind:z.enum(['all','text','audio']).default('all'),limit:z.number().int().min(1).max(100).default(40)}).strict();
@@ -44,7 +45,7 @@ export class DesktopService {
           const pendingAudio=`m.kind='audio' AND NOT EXISTS(SELECT 1 FROM audio_transcripts x LEFT JOIN audio_media a ON a.message_id=m.id WHERE x.message_id=m.id AND x.audio_sha256=a.sha256 AND x.status IN ('done','no_speech'))`;
           const audioPending=count(`SELECT COUNT(*) n FROM messages m WHERE ${pendingAudio}`);
           const audioAvailable=count(`SELECT COUNT(*) n FROM messages m JOIN audio_media a ON a.message_id=m.id WHERE ${pendingAudio} AND a.availability='available'`);
-          return {...summary,pendingSegments:missing,affectedMessages:affected,audioPending,audioAvailable,audioUnavailable:audioPending-audioAvailable,jobs:this.jobs,captureExpiresAt:this.leaseEnd,platform:process.platform,demo:this.demo,profile:DATA_DIR,keyConfigured:!!cfg.openaiKey,transcriptionModel:cfg.transcriptionModel??null};
+          return {...summary,schedule:scheduleOverview(),pendingSegments:missing,affectedMessages:affected,audioPending,audioAvailable,audioUnavailable:audioPending-audioAvailable,jobs:this.jobs,captureExpiresAt:this.leaseEnd,platform:process.platform,demo:this.demo,profile:DATA_DIR,keyConfigured:!!cfg.openaiKey,transcriptionModel:cfg.transcriptionModel??null};
         }finally{db.close();}
       }
       case 'threads':return listThreads(this.ctx(),z.object({query:z.string().max(300).optional(),limit:z.number().int().min(1).max(500).default(300),preview:z.boolean().optional()}).parse(p));
@@ -76,6 +77,7 @@ export class DesktopService {
       case 'setup-readiness':return setupReadiness(this.cfg(),this.demo);
       case 'settings':return {...configSnapshot(CONFIG_PATH),configPath:CONFIG_PATH,platform:process.platform,demo:this.demo};
       case 'save-settings':if(this.active)throw new Error('Wait for the current job before changing settings');if(this.demo&&('openai_model' in p.patch||'openai_dims' in p.patch))throw new Error('The demo uses its own synthetic vector model');return saveSettings(CONFIG_PATH,p.patch,z.string().parse(p.revision));
+      case 'set-schedule':return setSchedule(p);
       case 'grant-capture':this.leaseEnd=Date.now()+5*60_000;this.leaseDeadline=performance.now()+5*60_000;return {expiresAt:this.leaseEnd};
       case 'revoke-capture':this.leaseEnd=0;this.leaseDeadline=0;if(this.active&&this.jobs[0]?.kind==='sync')await this.cancel();return {expiresAt:0};
       case 'start-job':return this.startJob(p);

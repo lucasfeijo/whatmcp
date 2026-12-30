@@ -2,6 +2,8 @@
 mod onboarding;
 #[cfg(target_os = "macos")]
 mod mcp_bridge;
+#[cfg(target_os = "macos")]
+mod scheduled;
 use onboarding::Onboarding;
 use serde_json::{json, Value};
 use std::{io::{BufRead, BufReader, Write}, path::{Path, PathBuf}, process::{Child, ChildStdin, ChildStdout, Command, Stdio}, sync::{Arc, Mutex}, time::Duration};
@@ -47,20 +49,25 @@ fn node_path(path:&Path)->PathBuf {
     }
     path.to_path_buf()
 }
-fn spawn_backend(state:&Desktop,mode:&str,root:&Path)->Result<Backend,String>{
-    std::fs::create_dir_all(state.data.join("runtime-home/tmp")).map_err(|e|e.to_string())?;
-    let bin=state.resources.join("bin");let runtime=state.resources.join("runtime");
+fn runtime_command(resources:&Path,data:&Path,source_home:&str,mode:&str,root:&Path,entry:&str)->Result<Command,String>{
+    std::fs::create_dir_all(data.join("runtime-home/tmp")).map_err(|e|e.to_string())?;
+    let bin=resources.join("bin");let runtime=resources.join("runtime");
     let mut cmd=Command::new(bin.join(if cfg!(windows){"node.exe"}else{"node"}));
-    cmd.args(["--experimental-sqlite","--experimental-strip-types","--no-warnings"]).arg(node_path(&runtime.join("src/desktop/server.ts")));
+    cmd.args(["--experimental-sqlite","--experimental-strip-types","--no-warnings"]).arg(node_path(&runtime.join("src/desktop").join(entry)));
     // Drop inherited WHATMCP/API overrides. Only the explicitly selected profile applies.
     for (key,_) in std::env::vars(){if key.starts_with("WHATMCP_")||["OPENAI_API_KEY","NODE_OPTIONS","NODE_PATH"].contains(&key.as_str()){cmd.env_remove(key);}}
-    cmd.env("WHATMCP_HOME",node_path(root)).env("WHATMCP_DESKTOP_MODE",mode)
-       .env("HOME",state.data.join("runtime-home")).env("USERPROFILE",state.data.join("runtime-home")).env("TMPDIR",state.data.join("runtime-home/tmp"))
-       .env("TMP",state.data.join("runtime-home/tmp")).env("TEMP",state.data.join("runtime-home/tmp"))
-       .env("WHATMCP_USER_HOME",&state.source_home).env("WHATMCP_COLLECTOR",bin.join("macos-collector"))
+    cmd.env("WHATMCP_DESKTOP_DATA",data).env("WHATMCP_HOME",node_path(root)).env("WHATMCP_DESKTOP_MODE",mode)
+       .env("HOME",data.join("runtime-home")).env("USERPROFILE",data.join("runtime-home")).env("TMPDIR",data.join("runtime-home/tmp"))
+       .env("TMP",data.join("runtime-home/tmp")).env("TEMP",data.join("runtime-home/tmp"))
+       .env("WHATMCP_USER_HOME",source_home).env("WHATMCP_COLLECTOR",bin.join("macos-collector"))
        .env("WHATMCP_APPLE_BINARY",bin.join("apple-transcribe"));
     #[cfg(windows)] {use std::os::windows::process::CommandExt;cmd.creation_flags(0x08000000);}
-    let mut child=cmd.current_dir(&runtime).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e|format!("Cannot start bundled archive runtime: {e}"))?;
+    cmd.current_dir(runtime);
+    Ok(cmd)
+}
+fn spawn_backend(state:&Desktop,mode:&str,root:&Path)->Result<Backend,String>{
+    let mut cmd=runtime_command(&state.resources,&state.data,&state.source_home,mode,root,"server.ts")?;
+    let mut child=cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e|format!("Cannot start bundled archive runtime: {e}"))?;
     Ok(Backend{mode:mode.into(),root:root.into(),input:child.stdin.take().ok_or("Missing runtime input")?,output:BufReader::new(child.stdout.take().ok_or("Missing runtime output")?),child})
 }
 #[cfg(target_os = "macos")]
@@ -149,7 +156,7 @@ async fn onboarding_action(state:tauri::State<'_,Shared>,action:String,step:Opti
 }
 #[tauri::command]
 fn open_fda_settings()->Result<(),String>{
-    #[cfg(target_os="macos")] {Command::new("/usr/bin/open").arg("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles").spawn().map_err(|e|e.to_string())?;return Ok(())}
+    #[cfg(target_os="macos")] {Command::new("/usr/bin/open").arg("x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders").spawn().map_err(|e|e.to_string())?;return Ok(())}
     #[cfg(not(target_os="macos"))] {Err("Full Disk Access is a macOS setting".into())}
 }
 #[tauri::command]
@@ -181,6 +188,13 @@ async fn install_update(app:tauri::AppHandle,state:tauri::State<'_,Shared>,versi
     if let Ok(mut flag)=state.updating.lock(){*flag=false}result
 }
 fn main(){
+    #[cfg(target_os = "macos")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--scheduled-sync")) {
+        std::process::exit(scheduled::run().unwrap_or_else(|_| {
+            eprintln!("WhatMCP: scheduled runtime or selected archive unavailable.");
+            1
+        }));
+    }
     tauri::Builder::default().plugin(tauri_plugin_single_instance::init(|app,_,_|{if let Some(w)=app.get_webview_window("main"){let _=w.show();let _=w.set_focus();}}))
     .plugin(tauri_plugin_updater::Builder::new().build()).setup(|app|{
         let resources=if cfg!(debug_assertions){PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources")}else{app.path().resource_dir()?};

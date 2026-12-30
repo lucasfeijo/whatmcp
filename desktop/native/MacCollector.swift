@@ -51,6 +51,67 @@ func capture(_ request: Request) throws -> [String: Any] {
         while let chunk = try input.read(upToCount: 65536), !chunk.isEmpty { try check(); copied += Int64(chunk.count); guard copied <= limit else { try fail("Capture file grew beyond size limit") }; try handle.write(contentsOf: chunk) }
         guard copied == size.int64Value else { try fail("Source changed during capture; retry") }
     }
+    // Check metadata for concurrent replacement, never as proof of identical bytes.
+    func audioInfo(_ path: String) throws -> stat? {
+        var info = stat()
+        if lstat(path, &info) != 0 {
+            if errno == ENOENT { return nil }
+            try fail("Cannot inspect audio file")
+        }
+        guard (info.st_mode & S_IFMT) == S_IFREG else { try fail("Audio must be a regular file") }
+        return info
+    }
+    func sameFile(_ before: stat?, _ after: stat?) -> Bool {
+        guard let a = before, let b = after else { return before == nil && after == nil }
+        return a.st_dev == b.st_dev && a.st_ino == b.st_ino && a.st_size == b.st_size &&
+            a.st_mtimespec.tv_sec == b.st_mtimespec.tv_sec && a.st_mtimespec.tv_nsec == b.st_mtimespec.tv_nsec &&
+            a.st_ctimespec.tv_sec == b.st_ctimespec.tv_sec && a.st_ctimespec.tv_nsec == b.st_ctimespec.tv_nsec
+    }
+    func equalAudio(_ source: String, _ target: String, size: Int64) throws -> Bool {
+        let flags = O_RDONLY | O_NOFOLLOW | O_NONBLOCK
+        let a = open(source, flags)
+        guard a >= 0 else { try fail("Cannot read source audio") }
+        defer { close(a) }
+        let b = open(target, flags)
+        guard b >= 0 else { try fail("Cannot read archived audio") }
+        defer { close(b) }
+        var left = [UInt8](repeating: 0, count: 65_536), right = left
+        var remaining = size
+        while remaining > 0 {
+            try check()
+            let n = min(Int(remaining), left.count)
+            guard Darwin.read(a, &left, n) == n, Darwin.read(b, &right, n) == n else {
+                try fail("Audio changed during comparison")
+            }
+            if memcmp(left, right, n) != 0 { return false }
+            remaining -= Int64(n)
+        }
+        return true
+    }
+    func saveAudio(_ from: String, _ to: String) throws -> Bool {
+        let limit: Int64 = 100_000_000
+        try check(); try noLinks(from); try noLinks(to)
+        guard let source = try audioInfo(from), source.st_size >= 0, source.st_size <= limit else {
+            try fail("Missing or oversized audio")
+        }
+        let cached = try audioInfo(to)
+        if let cached, cached.st_size == source.st_size, cached.st_nlink == 1,
+           cached.st_mode & 0o077 == 0, try equalAudio(from, to, size: source.st_size) {
+            guard sameFile(source, try audioInfo(from)), sameFile(cached, try audioInfo(to)) else {
+                try fail("Audio changed during comparison")
+            }
+            return false
+        }
+
+        // A failed or interrupted copy must leave the previous version intact.
+        let temporary = to + "." + UUID().uuidString + ".tmp"
+        defer { _ = unlink(temporary) }
+        try copy(from, temporary, limit: limit)
+        try noLinks(to); try check()
+        guard sameFile(source, try audioInfo(from)), sameFile(cached, try audioInfo(to)),
+              rename(temporary, to) == 0 else { try fail("Cannot publish captured audio") }
+        return true
+    }
     let live = group.appendingPathComponent("ChatStorage.sqlite").path
     let staging = output.appendingPathComponent("staging")
     let staged = staging.appendingPathComponent("ChatStorage.sqlite").path
@@ -83,7 +144,7 @@ func capture(_ request: Request) throws -> [String: Any] {
     let finish = sqlite3_backup_finish(backup)
     guard result == SQLITE_DONE, finish == SQLITE_OK else { try fail("SQLite backup failed") }
     chmod(snapshot, 0o600)
-    var rows: OpaquePointer?, copied = 0, missing = 0
+    var rows: OpaquePointer?, copied = 0, unchanged = 0, missing = 0
     let sql = "SELECT DISTINCT media.ZMEDIALOCALPATH FROM ZWAMESSAGE m JOIN ZWAMEDIAITEM media ON media.Z_PK=m.ZMEDIAITEM WHERE m.ZMESSAGETYPE IN (2,3) AND media.ZMEDIALOCALPATH IS NOT NULL"
     if sqlite3_prepare_v2(source, sql, -1, &rows, nil) == SQLITE_OK {
         defer { sqlite3_finalize(rows) }
@@ -94,14 +155,15 @@ func capture(_ request: Request) throws -> [String: Any] {
             guard !path.hasPrefix("/"), !path.split(separator: "/").contains(".."), !path.contains("\\"), !path.isEmpty else { missing += 1; continue }
             let from = group.appendingPathComponent("Message").appendingPathComponent(path).path
             let to = media.appendingPathComponent(path).path
-            if !fm.fileExists(atPath: from) { missing += 1; continue }
-            let temporary = to + "." + UUID().uuidString + ".tmp"
-            do { try copy(from, temporary, limit: 100_000_000); try noLinks(to); if fm.fileExists(atPath: to) { try fm.removeItem(atPath: to) }; try fm.moveItem(atPath: temporary, toPath: to); copied += 1 }
-            catch let e as Failure { try? fm.removeItem(atPath: temporary); if e.reason.contains("expired") { throw e }; missing += 1 }
-            catch { try? fm.removeItem(atPath: temporary); missing += 1 }
+            do {
+                if try saveAudio(from, to) { copied += 1 } else { unchanged += 1 }
+            } catch let e as Failure {
+                if e.reason.contains("expired") { throw e }
+                missing += 1
+            } catch { missing += 1 }
         }
     }
-    return ["snapshot": snapshot, "audioCopied": copied, "audioUnavailable": missing]
+    return ["snapshot": snapshot, "audioCopied": copied, "audioUnchanged": unchanged, "audioUnavailable": missing]
 }
 do {
     let input = FileHandle.standardInput.readDataToEndOfFile()

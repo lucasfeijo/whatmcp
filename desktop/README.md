@@ -43,11 +43,39 @@ development localhost preview accepts only its own synthetic demo. There are no
 generic filesystem, shell, SQL or arbitrary executable commands exposed to UI.
 
 Workers use the existing WhatMCP SQLite sync lock. Closing, cancellation or lease
-expiry terminates only the app-owned worker process tree. No launch agent, service,
-MCP config or existing scheduler is installed, stopped or changed. Completed archive
-work persists; interrupted job history is recoverable. Selecting an existing profile
+expiry terminates only the interactive worker process tree. The app does not change
+the MCP configuration or install services at startup. Completed archive work persists.
+Interrupted manual job history is recoverable. Selecting an existing profile
 can still overlap reads with an existing server; production migration coordination
 and long-running backend compatibility need an integration test before rollout.
+
+## Scheduled collection on macOS
+
+Install the signed build in `/Applications/WhatMCP.app` and finish selecting the
+archive. If the legacy `com.whatmcp.sync` agent is installed, wait for any running
+job, unload it and keep its plist outside LaunchAgents for rollback. Run
+`deploy/install-desktop-schedule.sh` as the logged-in user. It installs the
+per-user `com.whatmcp.desktop.sync` timer. In **Ajustes → Sincronização**, opt in
+for the selected profile. For an immediate run after opting in, use
+`launchctl kickstart "gui/$(id -u)/com.whatmcp.desktop.sync"`. Check **Atividade**
+for the time and result. If access is denied, check WhatMCP in System Settings →
+Privacy & Security → Files & Folders and grant access to WhatsApp's shared data.
+
+At login and every 7,200 seconds while logged in, launchd starts the app executable
+with `--scheduled-sync`. This process runs independently of open windows. Sleep
+can delay or skip intervals. It checks completed setup and a private, profile-bound
+opt-in in Application Support. A CLI interval in config.json alone never authorizes
+a collection. Each run limits the collector to five minutes, retries a changing
+source once within that deadline and uses the normal archive lock. The configured
+audio batch runs before semantic indexing, even if audio after *manual* imports
+is disabled. A failed audio batch leaves message indexing available. With a provider
+key, embeddings send selected text to OpenAI. GPT transcription sends audio when
+selected. Cycle status is written separately to `desktop-schedule-status.json`.
+
+Disable automatic collection in **Ajustes → Sincronização** to revoke the grant.
+It does not change the five-minute interactive and MCP authorization. To remove the
+timer after disabling, boot out the per-user job and move its plist out of
+`~/Library/LaunchAgents`. Do not load the desktop and CLI timers together.
 
 ## macOS collection and FDA
 
@@ -61,15 +89,18 @@ a busy source can fail and require retry. Stronger live-snapshot validation rema
 part of real-platform testing. Private DB captures are deleted after import; copied
 media stays with the archive.
 
-Full Disk Access is user-granted persistent TCC authorization in System Settings.
-The five-minute app lease is an application policy, not temporary native FDA.
-Revoking it stops this app's capture job; removing OS access is a separate user action.
-The app is distributed outside App Sandbox. Private pipes are narrower than a
-listener, but the trusted Node runtime is not OS-confined from other readable files.
-Neither the helper's actual TCC attribution nor FDA persistence across ad hoc updates
-has been verified. Test first-grant, denial, expiry, revocation, upgrades and parent/
-helper identity in a disposable macOS VM before live collection. No FDA was granted
-or requested during development tests.
+macOS controls protected-folder access independently of the app. The manual
+five-minute capture grant does not change system permissions. The automatic
+grant is separate and scoped to one profile. Only the native collector needs
+the protected files. Do not give a generic Node installation Full Disk Access.
+The app runs outside App Sandbox, so its trusted runtime is not OS-confined
+from other readable files.
+
+Ad hoc macOS builds have a different identity after a binary change. An old
+permission can still appear enabled even though the new code no longer matches
+it. Reauthorize access to the WhatsApp shared data for the updated app if
+necessary. For releases, use an appropriate stable personal signing identity
+and validate both the code requirement and collection after updating.
 
 Apple Speech **and Dictation** use SpeechAnalyzer and require macOS 26+. Their helper
 is compiled into the bundle; users don't need Xcode. Model downloads and speech

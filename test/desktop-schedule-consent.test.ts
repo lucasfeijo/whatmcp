@@ -1,0 +1,53 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+test('automation is local, opt-in, profile-specific and independent of the manual capture lease', {skip:process.platform!=='darwin'}, async t => {
+  const home=realpathSync(mkdtempSync(join(tmpdir(),'whatmcp-consent-')));
+  const profile=join(home,'archive'), data=join(home,'data');
+  const prev={...process.env};
+  t.after(()=>{process.env=prev;rmSync(home,{force:true,recursive:true});});
+  for (const p of [profile,data,join(home,'Library/LaunchAgents')]) mkdirSync(p,{recursive:true});
+  Object.assign(process.env,{WHATMCP_HOME:profile,WHATMCP_USER_HOME:home,WHATMCP_DESKTOP_DATA:data,WHATMCP_DESKTOP_MODE:'existing'});
+  const consent=join(data,'automatic-sync.json');
+  writeFileSync(join(profile,'config.json'), JSON.stringify({sync_interval_hours:2,automatic:true}));
+  const {scheduleOverview,scheduleEnabled,setSchedule,writeScheduleStatus}=await import('../src/desktop/schedule.ts');
+  assert.equal(scheduleEnabled(),false);
+  assert.throws(()=>setSchedule({enabled:true}),/agente/);
+  writeFileSync(join(home,'Library/LaunchAgents/com.whatmcp.desktop.sync.plist'),'fixture');
+  assert.throws(()=>setSchedule({enabled:true}),/configuração/);
+  writeFileSync(join(profile,'archive.db'),'');
+  assert.throws(()=>setSchedule({enabled:true,root:'/elsewhere'}));
+  setSchedule({enabled:true});
+  assert.equal(scheduleOverview()?.enabled,true);
+  assert.equal(statSync(consent).mode&0o777,0o600);
+  const {DesktopService}=await import('../src/desktop/service.ts');
+  const app=new DesktopService();
+  await assert.rejects(app.call('start-job',{kind:'sync'}),/five-minute/);
+  await assert.rejects(app.call('start-job',{kind:'sync',scheduled:true}));
+  assert.equal(existsSync(join(profile,'desktop-jobs.json')),false);
+  const original=JSON.parse(readFileSync(consent,'utf8'));
+  for (const patch of [{intervalSeconds:60},{version:2},{enabled:1},{root:data}]) {
+    writeFileSync(consent,JSON.stringify({...original,...patch}));
+    assert.equal(scheduleEnabled(),false);
+  }
+  writeFileSync(consent,'{broken');
+  assert.equal(scheduleEnabled(),false);
+  setSchedule({enabled:true});
+  chmodSync(consent,0o644);
+  assert.equal(scheduleEnabled(),false);
+  chmodSync(consent,0o600);
+  process.env.WHATMCP_DESKTOP_MODE='demo';
+  assert.equal(scheduleEnabled(),false);
+  assert.throws(()=>setSchedule({enabled:true}));
+  process.env.WHATMCP_DESKTOP_MODE='existing';
+  assert.equal(scheduleEnabled(),true);
+  const now=Date.now();
+  writeScheduleStatus({startedAt:now,state:'done',finishedAt:now+1,detail:'OK'});
+  assert.equal(scheduleOverview()?.last?.state,'done');
+  await app.call('set-schedule',{enabled:false});
+  assert.equal(scheduleEnabled(),false);
+  await app.call('shutdown');
+});
