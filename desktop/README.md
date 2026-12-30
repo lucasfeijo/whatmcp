@@ -61,7 +61,7 @@ A desktop upgrade alone never changes an existing CLI timer.
    Move `~/Library/LaunchAgents/com.whatmcp.sync.plist` outside LaunchAgents
    and keep it for rollback. Unloading alone leaves the old job ready for login.
 2. From the repository root, run `deploy/install-desktop-schedule.sh` as the
-   logged-in user. It verifies the app and installs `com.whatmcp.desktop.sync`.
+   logged-in user. It verifies the app and installs `com.whatmcp.desktop.sync` and its wake helper.
 3. In **Ajustes → Sincronização**, opt in for the selected profile. In System
    Settings → Privacy & Security → Files & Folders, allow WhatMCP to access
    WhatsApp’s shared data. The folder may first appear after an attempted read.
@@ -83,10 +83,20 @@ is disabled. A failed audio batch leaves message indexing available. With a prov
 key, embeddings send selected text to OpenAI. GPT transcription sends audio when
 selected. Cycle status is written separately to `desktop-schedule-status.json`.
 
+A brief maintenance wake can suspend capture until the five-minute deadline
+expires. The companion `com.whatmcp.desktop.wake` checks job metadata every
+five minutes of awake time. It retries a capture or import timeout in the
+current two-hour window if the Mac has slept since that run started and has
+been awake for at least a minute. A later sleep after a timeout also counts,
+since the system reports only the most recent sleep. It skips normal
+successes, permission errors, disabled profiles and the edges of calendar slots.
+The helper never opens WhatsApp data or the archive database.
+
 Disable automatic collection in **Ajustes → Sincronização** to revoke the grant.
 It does not change the five-minute interactive and MCP authorization. To remove the
-timer after disabling, boot out the per-user job and move its plist out of
-`~/Library/LaunchAgents`. Do not load the desktop and CLI timers together.
+timer after disabling, boot out both per-user jobs and move their plists out
+of `~/Library/LaunchAgents`. The helper script lives in the app’s Application
+Support folder (`retry-after-wake.sh`). Do not load the desktop and CLI timers together.
 
 ## macOS collection and FDA
 
